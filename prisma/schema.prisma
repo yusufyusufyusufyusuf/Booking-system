@@ -1,0 +1,200 @@
+// Court Booking System — Prisma schema
+// Uses SQLite for zero-config local development.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Users & auth
+// ---------------------------------------------------------------------------
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String
+  phone        String?
+  passwordHash String
+  // Role: "USER" | "ADMIN" (SQLite has no native enums)
+  role         String   @default("USER")
+  // Optional Stripe customer id so saved cards / payment methods are reusable.
+  stripeCustomerId String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  bookings Booking[]
+  reviews  Review[]
+}
+
+// ---------------------------------------------------------------------------
+// Courts — fully admin-configurable
+// ---------------------------------------------------------------------------
+
+model Court {
+  id          String  @id @default(cuid())
+  name        String
+  sport       String // e.g. "Padel", "Tennis", "Basketball" — admin defines these
+  description String?
+  imageUrl    String?
+  // Base price per hour in the smallest currency unit's whole value (e.g. dollars).
+  hourlyPrice Float
+  // Operating hours expressed as minutes from midnight (e.g. 480 = 08:00).
+  openMinute  Int     @default(480) // 08:00
+  closeMinute Int     @default(1320) // 22:00
+  // Granularity of a bookable slot, in minutes.
+  slotMinutes Int     @default(60)
+  capacity    Int     @default(4)
+  isActive    Boolean @default(true)
+  sortOrder   Int     @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  pricingRules PricingRule[]
+  bookings     Booking[]
+  blocks       Block[]
+  reviews      Review[]
+}
+
+// Peak / off-peak / weekend pricing. Applied as a multiplier on the base price.
+model PricingRule {
+  id          String @id @default(cuid())
+  courtId     String
+  court       Court  @relation(fields: [courtId], references: [id], onDelete: Cascade)
+  label       String // e.g. "Peak evenings", "Weekend"
+  // Day of week 0-6 (Sun-Sat); null = applies to all days.
+  dayOfWeek   Int?
+  // Window within the day, in minutes from midnight.
+  startMinute Int
+  endMinute   Int
+  multiplier  Float  @default(1.0)
+  createdAt   DateTime @default(now())
+}
+
+// ---------------------------------------------------------------------------
+// Bookings
+// ---------------------------------------------------------------------------
+
+model Booking {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  courtId   String
+  court     Court    @relation(fields: [courtId], references: [id], onDelete: Cascade)
+  startTime DateTime
+  endTime   DateTime
+  // Status: "PENDING" | "CONFIRMED" | "CANCELLED" | "COMPLETED"
+  status    String @default("PENDING")
+  // PaymentStatus: "UNPAID" | "PAID" | "REFUNDED" | "FAILED"
+  paymentStatus String @default("UNPAID")
+  // Money is stored in cents to avoid floating point issues at the payment layer.
+  subtotalCents Int
+  discountCents Int @default(0)
+  addOnsCents   Int @default(0)
+  totalCents    Int
+  currency      String @default("usd")
+  stripePaymentIntentId String?
+  stripeSessionId       String?
+  discountCodeId String?
+  discountCode   DiscountCode? @relation(fields: [discountCodeId], references: [id])
+  notes     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  addOns BookingAddOn[]
+  review Review?
+
+  @@index([courtId, startTime, endTime])
+  @@index([userId])
+}
+
+// ---------------------------------------------------------------------------
+// Admin blocks — close a court for maintenance / events
+// ---------------------------------------------------------------------------
+
+model Block {
+  id        String   @id @default(cuid())
+  courtId   String
+  court     Court    @relation(fields: [courtId], references: [id], onDelete: Cascade)
+  startTime DateTime
+  endTime   DateTime
+  reason    String
+  createdAt DateTime @default(now())
+
+  @@index([courtId, startTime, endTime])
+}
+
+// ---------------------------------------------------------------------------
+// Add-ons — racket rental, ball baskets, coaching, etc.
+// ---------------------------------------------------------------------------
+
+model AddOn {
+  id        String  @id @default(cuid())
+  name      String
+  description String?
+  priceCents Int
+  isActive  Boolean @default(true)
+  createdAt DateTime @default(now())
+
+  bookings BookingAddOn[]
+}
+
+model BookingAddOn {
+  id        String  @id @default(cuid())
+  bookingId String
+  booking   Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  addOnId   String
+  addOn     AddOn   @relation(fields: [addOnId], references: [id], onDelete: Cascade)
+  quantity  Int     @default(1)
+  priceCents Int // snapshot of the price at booking time
+}
+
+// ---------------------------------------------------------------------------
+// Discount codes
+// ---------------------------------------------------------------------------
+
+model DiscountCode {
+  id        String  @id @default(cuid())
+  code      String  @unique
+  // Type: "PERCENT" | "FIXED"
+  type      String
+  // For PERCENT, value is 0-100. For FIXED, value is in cents.
+  value     Int
+  maxUses   Int?
+  usedCount Int     @default(0)
+  expiresAt DateTime?
+  isActive  Boolean @default(true)
+  createdAt DateTime @default(now())
+
+  bookings Booking[]
+}
+
+// ---------------------------------------------------------------------------
+// Reviews
+// ---------------------------------------------------------------------------
+
+model Review {
+  id        String  @id @default(cuid())
+  userId    String
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  courtId   String
+  court     Court   @relation(fields: [courtId], references: [id], onDelete: Cascade)
+  bookingId String  @unique
+  booking   Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  rating    Int // 1-5
+  comment   String?
+  createdAt DateTime @default(now())
+}
+
+// ---------------------------------------------------------------------------
+// Site settings — editable by admin (venue name, currency, policies)
+// ---------------------------------------------------------------------------
+
+model Setting {
+  key   String @id
+  value String
+}
